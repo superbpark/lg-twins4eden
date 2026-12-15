@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup
 TEAM = "LG"
 TEAM_FULL = "LG 트윈스"
 SEASON = str(datetime.date.today().year)
+RECENT_COUNT = 10  # '최근 10경기' 카드에 싣는 경기 수
 
 BASE = "https://www.koreabaseball.com"
 HEADERS = {
@@ -122,51 +123,60 @@ def _parse_play(html):
 
 
 def get_games():
-    """LG의 완료·예정 경기 목록을 날짜순으로 반환."""
-    today = datetime.date.today()
-    months = {today.month}
-    if today.month > 1:
-        months.add(today.month - 1)  # 최근10경기 확보용 전월 포함
+    """LG의 완료·예정 경기 목록을 날짜순으로 반환.
 
+    이번 달과 지난달을 기본으로 보고, 완료 경기가 10개 미만이면 더 앞 달로
+    거슬러 올라간다. (11월 이후 비시즌에는 최근 두 달에 경기가 없기 때문)
+    """
+    this_month = datetime.date.today().month
+    games = []
+    for m in range(this_month, 0, -1):
+        done = sum(g["result"] is not None for g in games)
+        if m < this_month - 1 and done >= RECENT_COUNT:
+            break
+        games += _month_games(m)
+    games.sort(key=lambda x: x["date"])
+    return games
+
+
+def _month_games(month):
+    """한 달치 일정에서 LG 경기만 뽑는다."""
     games = []
     cur_date = None
-    for m in sorted(months):
-        for r in _fetch_month(m):
-            cells = r["row"]
-            day = next((c["Text"] for c in cells if c["Class"] == "day"), None)
-            if day:
-                mm, dd = re.match(r"(\d+)\.(\d+)", day).groups()
-                cur_date = datetime.date(int(SEASON), int(mm), int(dd))
-            play = next((c for c in cells if c["Class"] == "play"), None)
-            if not play or TEAM not in play["Text"]:
-                continue
-            parsed = _parse_play(play["Text"])
-            if not parsed:
-                continue
-            away, home, a_sc, h_sc = parsed
-            is_home = (home == TEAM)
-            opp = away if is_home else home
-            time = next((re.sub("<[^>]+>", "", c["Text"]) for c in cells
-                         if c["Class"] == "time"), "")
-            stadium = next((c["Text"] for c in cells
-                            if c["Text"] in KNOWN_STADIUMS), HOME_STADIUM.get(home, ""))
+    for r in _fetch_month(month):
+        cells = r["row"]
+        day = next((c["Text"] for c in cells if c["Class"] == "day"), None)
+        if day:
+            mm, dd = re.match(r"(\d+)\.(\d+)", day).groups()
+            cur_date = datetime.date(int(SEASON), int(mm), int(dd))
+        play = next((c for c in cells if c["Class"] == "play"), None)
+        if not play or TEAM not in play["Text"]:
+            continue
+        parsed = _parse_play(play["Text"])
+        if not parsed:
+            continue
+        away, home, a_sc, h_sc = parsed
+        is_home = (home == TEAM)
+        opp = away if is_home else home
+        time = next((re.sub("<[^>]+>", "", c["Text"]) for c in cells
+                     if c["Class"] == "time"), "")
+        stadium = next((c["Text"] for c in cells
+                        if c["Text"] in KNOWN_STADIUMS), HOME_STADIUM.get(home, ""))
 
-            g = {"date": cur_date, "opponent": opp, "home": is_home,
-                 "stadium": stadium, "time": time}
-            if a_sc is not None:  # 완료 경기
-                g["teamScore"] = h_sc if is_home else a_sc
-                g["opponentScore"] = a_sc if is_home else h_sc
-                if g["teamScore"] > g["opponentScore"]:
-                    g["result"] = "W"
-                elif g["teamScore"] < g["opponentScore"]:
-                    g["result"] = "L"
-                else:
-                    g["result"] = "D"
+        g = {"date": cur_date, "opponent": opp, "home": is_home,
+             "stadium": stadium, "time": time}
+        if a_sc is not None:  # 완료 경기
+            g["teamScore"] = h_sc if is_home else a_sc
+            g["opponentScore"] = a_sc if is_home else h_sc
+            if g["teamScore"] > g["opponentScore"]:
+                g["result"] = "W"
+            elif g["teamScore"] < g["opponentScore"]:
+                g["result"] = "L"
             else:
-                g["result"] = None
-            games.append(g)
-
-    games.sort(key=lambda x: x["date"])
+                g["result"] = "D"
+        else:
+            g["result"] = None
+        games.append(g)
     return games
 
 
@@ -342,11 +352,51 @@ def get_last_game_detail(date_iso, team_score, opp_score):
 # ---------------------------------------------------------------------------
 # 조립
 # ---------------------------------------------------------------------------
+def _warn(msg):
+    """GitHub Actions 실행 화면에 노란 경고로 표시되는 로그."""
+    print(f"::warning::{msg}")
+
+
+def _load_previous():
+    """마지막으로 성공한 data.json. 없거나 깨졌으면 빈 dict."""
+    try:
+        with open("data.json", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _key_players_or_previous(previous):
+    """주요 선수 조회. 네이버가 실패하거나 비어 있으면 직전 값을 유지한다."""
+    try:
+        players = get_key_players()
+        if players:
+            return players
+        reason = "결과 없음"
+    except Exception as e:
+        reason = e
+    _warn(f"주요 선수 조회 실패 - 직전 값 유지: {reason}")
+    return previous.get("keyPlayers") or []
+
+
+def _keep_previous_detail(last_game, previous):
+    """경기 상세를 못 가져왔고 직전 data.json이 같은 경기면, 그 상세를 유지한다."""
+    old = previous.get("lastGame") or {}
+    same = all(old.get(k) == last_game[k] for k in
+               ("date", "opponent", "home", "teamScore", "opponentScore"))
+    if not last_game.get("scoreBoard") and same:
+        for k in ("winningPitcher", "savePitcher", "losingPitcher",
+                  "scoreBoard", "keyPlays"):
+            if k in old:
+                last_game[k] = old[k]
+
+
 def build():
+    previous = _load_previous()
     standings = get_standings()
     season = get_season(standings)
     games = get_games()
-    key_players = get_key_players()
+    key_players = _key_players_or_previous(previous)
 
     done = [g for g in games if g["result"] is not None]
     upcoming = [g for g in games if g["result"] is None]
@@ -388,6 +438,7 @@ def build():
             get_last_game_detail(last_game["date"],
                                  last["teamScore"], last["opponentScore"])
         )
+        _keep_previous_detail(last_game, previous)
 
     # 다음 경기 (없으면 null → 화면에 "경기 없음")
     today = datetime.date.today()
@@ -406,8 +457,14 @@ def build():
         {"result": g["result"], "opponent": g["opponent"], "home": g["home"],
          "date": g["date"].isoformat(), "stadium": g["stadium"],
          "teamScore": g["teamScore"], "opponentScore": g["opponentScore"]}
-        for g in done[-10:]
+        for g in done[-RECENT_COUNT:]
     ]
+
+    # 새해 ~ 개막 전: 올해 완료 경기가 아직 없으면 지난 시즌 마지막 기록을 유지
+    if not last_game:
+        _warn("올해 완료 경기 없음 - 직전 최근 경기 유지")
+        last_game = previous.get("lastGame")
+        recent_form = previous.get("recentForm") or []
 
     data = {
         "team": TEAM_FULL,
