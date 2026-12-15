@@ -1,6 +1,6 @@
 {
   "team": "LG 트윈스",
-  "updatedAt": "2026-10-26",
+  "updatedAt": "2026-12-16",
   "season": {
     "rank": 4,
     "wins": 78,
@@ -12,18 +12,6 @@
   "standings": [
     {
       "rank": 1,
-      "team": "KT",
-      "games": 144,
-      "wins": 90,
-      "losses": 49,
-      "draws": 5,
-      "winRate": 0.647,
-      "gamesBehind": "0",
-      "streak": "10승",
-      "recent10": "9승1무0패"
-    },
-    {
-      "rank": 2,
       "team": "삼성",
       "games": 144,
       "wins": 83,
@@ -33,6 +21,18 @@
       "gamesBehind": "8",
       "streak": "4패",
       "recent10": "4승0무6패"
+    },
+    {
+      "rank": 2,
+      "team": "KT",
+      "games": 144,
+      "wins": 90,
+      "losses": 49,
+      "draws": 5,
+      "winRate": 0.647,
+      "gamesBehind": "0",
+      "streak": "10승",
+      "recent10": "9승1무0패"
     },
     {
       "rank": 3,
